@@ -1,0 +1,307 @@
+---
+title: "School Funding Study"
+author: "Dave Anderson"
+date: "November 19, 2025"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE,
+                      warning = FALSE,
+                      message = FALSE)
+```
+
+
+
+```{r}
+#libraries
+
+library(tidyverse)
+library(readr)
+library(readxl)
+library(tigris)
+library(tidyr)
+library(corrplot)
+library(gridExtra)
+library(car)
+library(ggpubr)
+library(modelsummary)
+library(dotwhisker)
+```
+##Null Hypotheses
+
+A. Spending more per enrollment leads to no increased student achievement.
+
+B. A greater share of local revenue leads to no greater success.
+
+
+##Data
+All data comes from the U.S. Census Bureau. It includes school funding by state, by district, and NAEP scores by State.
+
+Tableau exploration of revenue by state:
+
+https://public.tableau.com/views/EducationRevenue/RevenueSplitsFed?:language=en-US&:sid=&:redirect=auth&:display_count=n&:origin=viz_share_link
+
+
+```{r}
+###load data
+districts <- read_csv("districts.csv")
+naep <- read_csv("naep.csv")
+states <- read_csv("states.csv")
+
+
+
+```
+```{r}
+###clean/manipulate data
+
+#split naep data by subject
+math_scores <- naep %>% filter(TEST_SUBJECT == "Mathematics")
+reading_scores <- naep %>% filter(TEST_SUBJECT == "Reading")
+
+#widen dataset, create columns for garde level
+math_scores <- math_scores %>% spread(key = TEST_YEAR, value = AVG_SCORE) %>% rename("math_4" = "4","math_8"= "8")
+reading_scores <- reading_scores %>% spread(key = TEST_YEAR, value = AVG_SCORE) %>% rename("read_4" = "4","read_8"= "8")
+
+#rejoin datasets for STATE/YEAR level scores
+scores <- full_join(math_scores,reading_scores,by = c("STATE","YEAR"))
+scores <- scores[,-c(3,6)]
+
+#add scores to state level funding dataset
+data <- full_join(states,scores,by = c("STATE","YEAR"))
+
+#replace NA and reformat columns
+data[data == "—"] <- NA
+data$math_4 <- as.numeric(data$math_4)
+data$math_8 <- as.numeric(data$math_8)
+data$read_4 <- as.numeric(data$read_4)
+data$read_8 <- as.numeric(data$read_8)
+
+
+
+#Calculate percentages of total
+data <- data %>% mutate(
+  perc_federal = FEDERAL_REVENUE/TOTAL_REVENUE,
+  perc_state = STATE_REVENUE/TOTAL_REVENUE,
+  perc_local = LOCAL_REVENUE/TOTAL_REVENUE,
+  rev_per_enroll = TOTAL_REVENUE/ENROLL,
+  perc_instruction = INSTRUCTION_EXPENDITURE/TOTAL_EXPENDITURE,
+  perc_support = SUPPORT_SERVICES_EXPENDITURE/TOTAL_EXPENDITURE,
+  exp_per_enroll = TOTAL_EXPENDITURE/ENROLL
+)
+
+#Remove District of Columbia (no state funding, outlier low scores) and DoDEA
+data <- data %>% filter(STATE != "District of Columbia")
+data <- data %>% filter(STATE != "DoDEA")
+
+#Add yearly national averages for comparisons
+yearly_average <- data %>% group_by(YEAR) %>% summarise(avg_math_4 = mean(math_4, na.rm = TRUE),
+                                                        avg_math_8 = mean(math_8, na.rm = TRUE),
+                                                        avg_read_4 = mean(read_4, na.rm = TRUE),
+                                                        avg_read_8 = mean(read_8, na.rm = TRUE),
+                                                        )
+data <- left_join(data,yearly_average, by = "YEAR")
+
+#write.csv(data, file = "data.csv")
+```
+
+
+```{r}
+###EDA
+#set ggplot theme
+theme_set(
+  theme_pubr()
+)
+
+
+#output variables distributions
+math4_plot <- ggplot(data, aes(x = math_4,group = YEAR,color = YEAR))+
+  geom_density()+
+  labs(title = "",
+       x = "4th Grade Math",
+       y = "Density")+
+  theme(legend.position = "none")+
+  xlim(200,300)+
+  ylim(0,0.08)
+
+math8_plot <- ggplot(data, aes(x = math_8,group = YEAR,color = YEAR))+
+  geom_density()+
+  labs(title = "",
+       x = "8th Grade Math",
+       y = "Density")+
+  theme(legend.position = "none")+
+  xlim(200,300)+
+  ylim(0,0.08)
+
+read4_plot <- ggplot(data, aes(x = read_4,group = YEAR,color = YEAR))+
+  geom_density()+
+  labs(title = "",
+       x = "4th Grade Reading",
+       y = "Density")+
+  theme(legend.position = "none")+
+  xlim(200,300)+
+  ylim(0,0.08)
+
+read8_plot <- ggplot(data, aes(x = read_8,group = YEAR,color = YEAR))+
+  geom_density()+
+  labs(title = "",
+       x = "8th Grade Reading",
+       y = "Density")+
+  theme(legend.position = "none")+
+  xlim(200,300)+
+  ylim(0,0.08)
+
+#create legend
+g_legend<-function(a.gplot){
+    tmp <- ggplot_gtable(ggplot_build(a.gplot))
+    leg <- which(sapply(tmp$grobs, function(x) x$name) == "guide-box")
+    legend <- tmp$grobs[[leg]]
+    legend
+}
+
+legend_plot<- ggplot(data, aes(x = math_4,group = YEAR,color = YEAR))+
+  geom_density()+
+  scale_color_continuous(breaks = c(1992,2003,2017),
+                     labels = c("1992","2003","2017"))
+legend <- g_legend(legend_plot)
+
+
+##PLOT OUTPUT
+ggarrange(math4_plot,math8_plot,read4_plot,read8_plot,legend,ncol = 2, nrow = 3,layout_matrix= rbind(c(1,2), 3))
+
+```
+
+
+
+We will start by examining the four potential outcome variables, math and reading for grades 4 and 8. While details are difficult to see with these plots, this highlights some important points: 
+A. Full nation-wide, bi-annual testing started in 2003. We see a shift to a left-skewed distribution starting around that time, especially in math scores.
+B. All variables have some normal distributions, with math having generally wider spreads. We can use all of the scoring variables in modeling, but I will focus on the math. 
+
+```{r}
+#Correlation testing
+
+modeling_data <- data %>% filter(YEAR >= 2003) %>% filter(!is.na(math_4) )%>% filter(YEAR != 2017)
+m <- cor(modeling_data[c(14,3,17:19,21:23)])
+colnames(m) <- c("Math 8","Enrollment","Federal %","State %","Local %","% Instruction Expense","% Support Expense","Expense Per Enrollment")
+rownames(m) <- c("Math 8","Enrollment","Federal %","State %","Local %","% Instruction Expense","% Support Expense","Expense Per Enrollment")
+corrplot(m)
+
+```
+
+NAEP testing was implemented across all states starting in 2003, with testing occurring every other year for both 4th and 8th graders. Prior to 2003, most states participated in testing (36-43 states), however timing and which states participated in which test was inconsistent. For that reason, we will focus on the 8 testing years between 2003 and 2015. 
+
+There is obviously a direct correlation between enrollment and our raw revenue/expenditure variables. We will keep enrollment to control for size, while utilizing percent of revenue types as stronger independent variables. As expected, there is a strong negative correlation between state and local revenue percentage. We will select local percentage for modeling as it relates to our hypothesis. 
+
+```{r}
+math4box <- ggplot(modeling_data, aes(x = as.factor(YEAR), y = math_4))+geom_boxplot()+
+    labs(title = "",
+       x = "Year",
+       y = "Math 4")
+
+math8box <- ggplot(modeling_data, aes(x = as.factor(YEAR), y = math_8))+geom_boxplot()+
+    labs(title = "",
+       x = "Year",
+       y = "Math 8")
+
+read4box <- ggplot(modeling_data, aes(x = as.factor(YEAR), y = read_4))+geom_boxplot()+
+    labs(title = "",
+       x = "Year",
+       y = "Read 4")
+
+read8box <- ggplot(modeling_data, aes(x = as.factor(YEAR), y = read_8))+geom_boxplot()+
+    labs(title = "",
+       x = "Year",
+       y = "Read 8")
+
+ggarrange(math4box, math8box, read4box, read8box)
+```
+Looking closer over the years, it is fair to assume some linearity between time and our scores. Therefore we may use time as a numeric predictor in our models. 
+
+```{r}
+###regression
+modeling_data <- modeling_data[c(13:16,1:3,17,19,21:23)]
+
+model_math4 <- lm(modeling_data,formula = math_4 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR)
+
+model_math8 <- lm(modeling_data,formula = math_8 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR)
+
+model_read4 <- lm(modeling_data,formula = read_4 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR)
+
+model_read8 <- lm(modeling_data,formula = read_8 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR)
+
+summary(model_read4)
+
+dwplot(list(model_math4, model_math8, model_read4,model_read8))
+
+
+models <- list(
+  model_math4=lm(modeling_data,formula = math_4 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR),
+
+model_math8 = lm(modeling_data,formula = math_8 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR),
+
+model_read4 = lm(modeling_data,formula = read_4 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR),
+
+model_read8 = lm(modeling_data,formula = read_8 ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR)
+)
+
+modelsummary(models)
+```
+##Regression Analysis
+
+After testing linear models on all four variables, the model with the best fit was 4th grade reading. We will use these numbers to highlight conclusions. However, the other models show similar results. 
+
+#####Null Hypothesis A: Expenditure per enrollment does not lead to success. 
+We have sufficient evidence to reject this hypothesis. It appears that increased expense per enrollment does lead to increased success, significant at 5% threshold. 
+
+#####Null Hypothesis B: Increased local revenue does not lead to success.
+We have sufficient evidence to reject this hypothesis. It appears that increased percentage of local revenue is one of our strongest predictors towards school district success. 
+
+
+Ideas for continued analysis include:
+- Adding supplemental data
+- Logistic regression for "Pass/Fail"
+- Cluster analysis of funding at district level
+
+```{r}
+#Logistic Regression
+#logistic_data <- data %>% filter(YEAR >= 2003) %>% filter(!is.na(math_4) )%>% filter(YEAR != 2017)
+
+#logistic_data <- logistic_data %>% mutate(
+  #math_4_pass = ifelse(math_4 > avg_math_4,1,0),
+  #math_8_pass = ifelse(math_8 > avg_math_8,1,0),
+  #read_4_pass = ifelse(read_4 > avg_read_4,1,0),
+  #read_8_pass = ifelse(read_8 > avg_read_8,1,0),
+#)
+
+#glm1 <- glm(data = logistic_data, formula = math_4_pass ~ ENROLL + perc_federal + perc_local + exp_per_enroll + perc_instruction + perc_support + YEAR, family = binomial)
+
+#summary(glm1)
+```
+
+ 
+
+```{r}
+#load district mapping data
+
+#mn <- tigris::school_districts(state = "27",
+                               #type = "unified")
+
+#capitalize district names to match data
+#mn$NAME <- toupper(mn$NAME)
+
+#plot(mn["GEOID"])
+
+```
+
+```{r}
+#mn_districts <- districts %>% filter(STATE == "Minnesota")
+#mn_districts <- as.tibble(unique(mn_districts$NAME))
+#mapping_districts <- as.tibble(unique(mn$NAME))
+
+#matches <- inner_join(mn_districts,mapping_districts)
+```
+
+
